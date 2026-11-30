@@ -45,11 +45,17 @@ def main():
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     cases = json.loads(Path(args.registry).read_text(encoding="utf-8"))
-    event = json.loads(
-        Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8")
-    )
+    # Prefer the value passed by the workflow expression. Some Kubernetes
+    # runners do not mount the event payload at GITHUB_EVENT_PATH.
+    if "CI_PR_BODY" in os.environ:
+        body = os.environ["CI_PR_BODY"] or None
+    else:
+        event = json.loads(
+            Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8")
+        )
+        body = event.get("pull_request", {}).get("body")
     try:
-        names = select_cases(event.get("pull_request", {}).get("body"), cases)
+        names = select_cases(body, cases)
     except ValueError as exc:
         parser.error(str(exc))
     lines = []

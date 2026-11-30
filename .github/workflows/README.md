@@ -1,22 +1,27 @@
 # HCU CI workflows
 
-These workflows validate the public AReaL-das source on self-hosted runners from the
-`ci-general` group. Model weights remain local to eligible HCU runners and are never
-downloaded or exposed by a workflow.
+These workflows validate the public AReaL-das source on self-hosted Kubernetes runners.
+Each job runs inside the HCU runtime image selected by the `HCU_IMAGE` repository
+variable. Model weights remain local to eligible HCU runners and are never downloaded or
+exposed by a workflow.
 
 HCU patch tests live under `tests/unit/`; hardware training checks use the model smoke
 workflow. CI entrypoint scripts live under `.github/scripts/`. Upstream tests belong to
 the AReaL submodule.
 
-Both the CPU unit workflow and the model smoke workflow run for every opened,
-synchronized, reopened or ready-for-review pull request, including draft pull requests.
+The HCU workflows trigger on the `labeled` activity type of `pull_request_target`. A job
+runs only when the `run-ci` label is added to a non-draft pull request; maintainers can
+also start a workflow manually with `workflow_dispatch`. Because `pull_request_target`
+uses the workflow definition from the default branch, changes to these workflow files are
+exercised by dispatching the workflow on the branch or after merging.
+
 The repository ruleset file lists the source, CPU unit and model smoke checks as
-required. Apply the ruleset in GitHub to enforce it on the default branch. The model
-smoke workflow also reruns when the PR description is edited. Add a line such as
-`CI_MODELS: qwen3-4b-megatron` to select cases; comma-separated cases run sequentially
-without adding the default. If the line is absent or empty, `qwen3-4b-megatron` runs.
-Unknown or malformed names fail the check. The CPU unit workflow always runs
-independently.
+required. Apply the ruleset in GitHub to enforce it on the default branch. Add a line
+such as `CI_MODELS: qwen3-4b-megatron` to select cases; comma-separated cases run
+sequentially without adding the default. If the line is absent or empty,
+`qwen3-4b-megatron` runs. Unknown or malformed names fail the check. The model smoke
+workflow reads the PR body when the `run-ci` label is added and does not rerun when the
+description is edited afterwards.
 
 `.github/model-cases.yaml` is the case registry (JSON syntax, valid YAML). Each entry
 names an example configuration, a model path relative to the shared model root, and its
@@ -28,20 +33,17 @@ are added and verified.
 
 ## `hcu-source-checks.yml`
 
-Runs public source-level checks on `ci-general` runners: Python compilation and shell
-syntax checks. It runs `pre-commit run --all-files` using the root hook configuration
-and checks `requirements.txt` for internal HCU build pins. It is intended to catch
-syntax errors early and does not expose HCU devices to the test container.
+Runs public source-level checks on the CPU-only `hygon-build` Kubernetes runner inside
+the HCU image: `pre-commit run --all-files`, Python compilation and shell syntax checks,
+and a `requirements.txt` policy check for internal HCU build pins. It is intended to
+catch syntax errors early and does not require HCU devices.
 
 ## `hcu-image-test.yml`
 
-On pull requests this job is path-filtered to submodules, HCU code, examples,
-requirements.txt, the image check script and this workflow. All three Docker invocations
-explicitly use /bin/bash as their entrypoint.
-
-Runs an HCU runtime smoke check with the existing `HCU_BASE_IMAGE_V2` on a self-hosted
-runner from the `ci-general` group with labels `self-hosted` and `ci`. The checked-out
-repository is mounted read-only; this workflow does not build an image. It checks that:
+Runs an HCU runtime smoke check inside the existing HCU image on the one-card
+`hygon-bw1100-1card` Kubernetes runner. The image comes from the `base_image`
+`workflow_dispatch` input when provided and otherwise from the `HCU_IMAGE` repository
+variable; this workflow does not build an image. It checks that:
 
 - the image imports AReaL-das and SGLang;
 - the image uses HCU PyTorch and exposes at least one HCU device;
@@ -49,50 +51,53 @@ repository is mounted read-only; this workflow does not build an image. It check
 - the checked-out Python source compiles, the HCU test scripts pass shell syntax checks,
   and the HCU Megatron adapter imports.
 
-The image must already provide a compatible Python environment and HCU runtime.
+The image must already provide a compatible Python environment, `/opt/dtk/env.sh`, and
+the HCU runtime. The runner must expose `/dev/kfd`, `/dev/dri`, and `/dev/mkfd`.
 
 ### Required repository configuration
 
-Create the following GitHub Actions repository variable before enabling the workflow:
+Create the following GitHub Actions repository variables before enabling the workflows:
 
-| Variable            | Required value                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `HCU_BASE_IMAGE_V2` | HCU image reference available on the runner. For a Docker save archive, use the tag restored by docker load. |
-| `HCU_CI_PYTHON`     | Optional Python executable for source checks and CPU tests; defaults to `python` in the image.               |
+| Variable                  | Required value                                                                         |
+| ------------------------- | -------------------------------------------------------------------------------------- |
+| `HCU_IMAGE`               | HCU runtime image used for every HCU job container.                                    |
+| `HCU_CI_PYTHON`           | Optional Python executable for source checks and CPU tests; defaults to `python3`.     |
+| `AREAL_CI_MODELS_ROOT_V2` | Shared root containing model directories, with `qwen3/Qwen3-4B` for the default case.  |
 
-The runner must have Docker access and the HCU device files `/dev/kfd`, `/dev/dri`, and
-`/dev/mkfd`. The base image must already provide the HCU-specific binary stack,
-including HCU PyTorch, SGLang, and its kernels. Set the shared model root in the
-`AREAL_CI_MODELS_ROOT_V2` repository variable. Keep registry credentials and access
-tokens out of repository variables and workflow files.
+Hardware jobs require the HCU device files `/dev/kfd`, `/dev/dri`, and `/dev/mkfd`. The
+image must already provide the HCU-specific binary stack, including HCU PyTorch, SGLang,
+and its kernels. The model smoke runner must also mount the shared model root configured
+by `AREAL_CI_MODELS_ROOT_V2`. Keep registry credentials and access tokens out of
+repository variables and workflow files.
 
 ### `hcu-pr-model-smoke.yml`
 
-Runs the selected model smoke cases on an eligible 8-HCU runner from the `ci-general`
-group. The default case runs two-step Qwen3-4B GRPO (Megatron actor + SGLang rollout).
-It uses `pull_request_target` so fork pull requests can use the target repository's CI
-variables, then explicitly checks out the pull request merge commit. HCU workflows run
-automatically only during the pull request stage; merging to `main` does not run them
-again. Maintainers can still start them manually with `workflow_dispatch`.
+Runs the selected model smoke cases on an eligible eight-HCU `hygon-bw1100-8card`
+Kubernetes runner inside the HCU image. The default case runs two-step Qwen3-4B GRPO
+(Megatron actor + SGLang rollout). It uses `pull_request_target` so fork pull requests
+can use the target repository's CI variables, and checks out the pull request merge ref
+(`refs/pull/<number>/merge`). When the merge commit is unavailable (for example on a
+conflicted pull request) it falls back to the pull request head commit. Checking out
+fork code in this trusted context requires `allow-unsafe-pr-checkout: true` in
+`actions/checkout@v6`.
 
-Configure the image, shared archive, and model directory as repository variables. The
-`_V2` variables are separate from the variables used by the legacy workflows. Each case
-records a relative `model_path`. The CI resolves it under the shared root and mounts the
-model directory read-only at `/model`. The root and model directories must be readable
-on every eligible `ci-general` runner.
+Configure the image and model directory as repository variables. Each case records a
+relative `model_path`; the CI resolves it under `AREAL_CI_MODELS_ROOT_V2`, which the
+Kubernetes runner mounts. The root and model directories must be readable on every
+eligible runner.
 
-| Repository variable         | Purpose                                                                              |
-| --------------------------- | ------------------------------------------------------------------------------------ |
-| `HCU_BASE_IMAGE_V2`         | AReaL HCU runtime image tag                                                          |
-| `HCU_BASE_IMAGE_ARCHIVE_V2` | Shared image archive loaded when the selected runner does not have the image         |
-| `AREAL_CI_MODELS_ROOT_V2`   | Shared root containing model directories, with `qwen3/Qwen3-4B` for the default case |
+| Repository variable       | Purpose                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| `HCU_IMAGE`               | HCU runtime image used by the job container                                          |
+| `AREAL_CI_MODELS_ROOT_V2` | Shared root containing model directories, with `qwen3/Qwen3-4B` for the default case |
 
-The shared Python smoke runner (`.github/scripts/run_model_smoke.py`) uses
-`/opt/areal-venv-py31115` when present and otherwise uses the Python environment
-provided by the image. SGLang is expected in the image.
+The shared Python smoke runner (`.github/scripts/run_model_smoke.py`) activates
+`/opt/areal-venv` (the job's `AREAL_CI_VENV`) when present and otherwise uses the
+`python3` provided by the image. SGLang is expected in the image or that virtualenv.
 
-It mounts the checked-out PR source read-write and the model directory read-only, uses
-`/dev/kfd`, `/dev/dri`, `/dev/mkfd`, and the host HCU management library, then launches
+The checked-out source is available in the job workspace and the runner provides the
+shared model directory; the smoke run only reads the model. It uses `/dev/kfd`,
+`/dev/dri`, `/dev/mkfd`, and the host HCU management library, then launches
 `python3 -m hcu_areal.launch` with a generated config for two GRPO steps, 256 maximum
 new tokens and two samples per prompt. The job succeeds only when the training log
 contains exactly two completed steps, confirms step 2, and records rollout acceptance,
@@ -111,22 +116,22 @@ The runner checks device utilization, memory and device processes before launch;
 check does not reserve the devices against other jobs. Use a dedicated or externally
 scheduled runner to avoid competing allocations.
 
-Before checkout, every HCU workflow uses the CI image to restore runner ownership of the
-reused workspace. Python bytecode writes are disabled inside the root model container so
-subsequent checkouts can clean the workspace without permission errors.
-
 ### Scope of the current smoke checks
 
-The model smoke workflow uses the `ci-general` runner group. Every matching runner must
-provide eight HCUs and access to the shared image archive and model directory. Because
-`pull_request_target` checks out and executes the pull request merge commit, repository
-administrators must treat this workflow as trusted-runner execution of contributor code.
-The HCU workflows explicitly opt in to this checkout behavior required by
-`actions/checkout@v6`. They are not public online-service tests and do not publish a
-container image.
+The model smoke workflow uses the `hygon-bw1100-8card` Kubernetes runner. Every matching
+runner must provide eight HCUs, the HCU image, and the shared model root. Because
+`pull_request_target` checks out and executes the pull request merge ref (or the head
+commit when the merge commit is unavailable), repository administrators must treat this
+workflow as trusted-runner execution of contributor code. The workflow opts in with
+`allow-unsafe-pr-checkout: true` as required by `actions/checkout@v6`. Note that GitHub
+associates `pull_request_target` check runs with the base-branch commit; if the ruleset
+requires the model smoke context on the pull request head, confirm the reported checks or
+add a companion workflow that reports against `github.event.pull_request.head.sha`. These
+workflows are not public online-service tests and do not publish a container image.
 
 ## Organization quality gate
 
-Pull requests targeting `main` also trigger `quality-gate.yml` on opening,
+Pull requests targeting `v2.1.0` also trigger `quality-gate.yml` on opening,
 synchronization, reopening and marking ready for review. Its `Checks` job calls the
-shared HYGON-AI PR quality workflow at v2.0.3 independently of the HCU jobs.
+shared HYGON-AI PR quality workflow (`pr-quality-gate.yml@stable`) independently of the
+HCU jobs.
