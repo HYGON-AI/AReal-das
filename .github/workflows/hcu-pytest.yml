@@ -15,8 +15,6 @@ concurrency:
 jobs:
   unit:
     name: Public CPU unit tests
-    # CPU-only Kubernetes runner; the job runs directly inside the CI image
-    # and must not see HCU devices.
     runs-on: hygon-cpu
     if: ${{ github.event.label.name == 'run-ci' && !github.event.pull_request.draft }}
     timeout-minutes: 45
