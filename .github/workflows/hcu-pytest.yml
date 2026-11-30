@@ -15,7 +15,7 @@ concurrency:
 jobs:
   unit:
     name: Public CPU unit tests
-    runs-on: hygon-cpu
+    runs-on: hygon-build
     if: ${{ github.event.label.name == 'run-ci' && !github.event.pull_request.draft }}
     timeout-minutes: 45
     container:
