@@ -9,7 +9,7 @@ on:
         description: "Existing HCU runtime image (overrides repository variable HCU_IMAGE)"
         required: false
         type: string
-  pull_request:
+  pull_request_target:
     types: [labeled]
 permissions:
   contents: read
@@ -57,6 +57,7 @@ jobs:
         run: |
           set -e
           source /opt/dtk/env.sh
+          source /opt/areal-venv/bin/activate
           export PYTHONPATH="/opt/hyhal/share/smi${PYTHONPATH:+:${PYTHONPATH}}"
           prepared_pythonpath="$(python -m hcu_areal.launch --pythonpath)"
           export PYTHONPATH="${prepared_pythonpath}"
@@ -68,6 +69,7 @@ jobs:
         run: |
           set -e
           source /opt/dtk/env.sh
+          source /opt/areal-venv/bin/activate
           prepared_pythonpath="$(python -m hcu_areal.launch --pythonpath)"
           export PYTHONPATH="${prepared_pythonpath}"
           python -m compileall -q 3rdparty/AReaL/areal hcu_areal examples tests &&

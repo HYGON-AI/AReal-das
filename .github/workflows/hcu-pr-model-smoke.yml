@@ -4,7 +4,7 @@ name: HCU PR Model Smoke
 
 on:
   workflow_dispatch:
-  pull_request:
+  pull_request_target:
     types: [labeled]
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 120
     env:
       AREAL_CI_MODELS_ROOT_V2: ${{ vars.AREAL_CI_MODELS_ROOT_V2 }}
-      AREAL_CI_VENV: /opt/areal-venv-py31115
+      AREAL_CI_VENV: /opt/areal-venv
       AREAL_CI_SGLANG_ROOT: /opt/sglang
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUTF8: "1"
@@ -46,6 +46,9 @@ jobs:
         run: |
           if [[ -f /opt/dtk/env.sh ]]; then
             source /opt/dtk/env.sh
+          fi
+          if [[ -f /opt/areal-venv/bin/activate ]]; then
+            source /opt/areal-venv/bin/activate
           fi
           python3 .github/scripts/plan_model_cases.py --output ci-model-plan.tsv
 
