@@ -20,7 +20,7 @@ jobs:
           (github.event.label.name == 'run-ci' && !github.event.pull_request.draft) }}
     # CPU-only Kubernetes runner; the job runs directly inside the CI image
     # and must not see HCU devices.
-    runs-on: hygon-cpu
+    runs-on: hygon-build
     timeout-minutes: 45
     container:
       image: ${{ vars.HCU_IMAGE }}
