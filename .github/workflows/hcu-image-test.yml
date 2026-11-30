@@ -23,9 +23,6 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
           (github.event.label.name == 'run-ci' && !github.event.pull_request.draft) }}
-    # Kubernetes runner from the hygon-bw1100-1card pod pool with one HCU and
-    # HCU device access. The job runs directly inside the selected image, so it
-    # does not start a nested container.
     runs-on: hygon-bw1100-1card
     timeout-minutes: 45
     container:
