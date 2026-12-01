@@ -97,11 +97,36 @@ jobs:
           mkdir -p ci-artifacts ci-runtime ci-cache
 
           smoke_pid=
+          launching_smoke=false
+          pending_cancel=
           stop_smoke() {
             local status="$1"
+            local attempt
+            # Defer cancellation between starting the child and recording $!.
+            if [[ "${launching_smoke}" == true ]]; then
+              pending_cancel="${pending_cancel:-${status}}"
+              return
+            fi
             trap '' INT TERM
             if [[ -n "${smoke_pid}" ]]; then
-              if kill -TERM "${smoke_pid}"; then
+              # The timeout supervisor forwards TERM. If it already exited,
+              # any surviving workers can still be in its process group.
+              if ! kill -TERM -- "${smoke_pid}" 2>/dev/null; then
+                kill -TERM -- "-${smoke_pid}" 2>/dev/null || :
+              fi
+              for ((attempt = 0; attempt < 5; attempt++)); do
+                if ! kill -0 -- "-${smoke_pid}" 2>/dev/null &&
+                   ! kill -0 -- "${smoke_pid}" 2>/dev/null; then
+                  break
+                fi
+                sleep 1
+              done
+              if ((attempt == 5)); then
+                echo '::warning::Smoke shutdown timed out. Terminating remaining processes.'
+                if ! kill -KILL -- "-${smoke_pid}" 2>/dev/null; then
+                  kill -KILL -- "${smoke_pid}" 2>/dev/null || :
+                fi
+              else
                 wait "${smoke_pid}" || : # The cancelled process exits nonzero.
               fi
             fi
@@ -120,6 +145,7 @@ jobs:
             fi
             mkdir -p "ci-artifacts/${case_name}" "ci-runtime/${case_name}" "ci-cache/${case_name}"
             echo "Running ${case_name} using ${case_config}"
+            launching_smoke=true
             (
               export VENV="${AREAL_CI_VENV}"
               export SGLANG_HOME="${AREAL_CI_SGLANG_ROOT}/python"
@@ -133,11 +159,14 @@ jobs:
               export CI_SUCCESS_MARKER="${GITHUB_WORKSPACE}/ci-artifacts/${case_name}/smoke-success"
               export PYTHONDONTWRITEBYTECODE=1
               export PYTHONPATH="${PWD}:${SGLANG_HOME}:/opt/hyhal/share/smi:${PYTHONPATH:-}"
-              # Use a separate process group. A duration of zero keeps the job's
-              # normal deadline and forwards cancellation to the group.
-              exec timeout --kill-after=5s 0 "${CI_PYTHON}" .github/scripts/run_model_smoke.py < /dev/null
+              # A zero duration creates a process group without a case timeout.
+              exec timeout 0 "${CI_PYTHON}" .github/scripts/run_model_smoke.py < /dev/null
             ) &
             smoke_pid=$!
+            launching_smoke=false
+            if [[ -n "${pending_cancel}" ]]; then
+              stop_smoke "${pending_cancel}"
+            fi
             # Bash can run signal traps immediately while blocked in wait.
             if wait "${smoke_pid}"; then
               if ! test -s "ci-artifacts/${case_name}/smoke-success"; then
