@@ -37,24 +37,22 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event_name == 'pull_request_target' && (github.event.pull_request.merge_commit_sha && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.event.pull_request.head.sha) || github.sha }}
-          # Required to check out the fork merge ref from this pull_request_target job.
+          # Pin the revision reviewed at label time even if the PR is updated later.
+          ref: ${{ github.event_name == 'pull_request_target' && (github.event.pull_request.merge_commit_sha || github.event.pull_request.head.sha) || github.sha }}
+          # Required to check out the fork commit from this pull_request_target job.
           allow-unsafe-pr-checkout: true
           persist-credentials: false
           submodules: recursive
+
+      - name: Resolve Python interpreter
+        shell: bash
+        run: bash .github/scripts/resolve_python.sh
 
       - name: Select model cases
         shell: bash
         env:
           CI_PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          if [[ -f /opt/dtk/env.sh ]]; then
-            source /opt/dtk/env.sh
-          fi
-          if [[ -f /opt/areal-venv/bin/activate ]]; then
-            source /opt/areal-venv/bin/activate
-          fi
-          python3 .github/scripts/plan_model_cases.py --output ci-model-plan.tsv
+        run: '"${CI_PYTHON}" .github/scripts/plan_model_cases.py --output ci-model-plan.tsv'
 
       - name: Verify HCU configuration
         shell: bash
@@ -76,12 +74,7 @@ jobs:
           test -x /opt/hyhal/bin/hy-smi
           timeout 15 /opt/hyhal/bin/hy-smi
           timeout 15 /opt/hyhal/bin/hy-smi --showmeminfo vram
-          device_processes="$(timeout 15 /opt/hyhal/bin/hy-smi --showpids)"
-          printf '%s\n' "${device_processes}"
-          if printf '%s\n' "${device_processes}" | grep -Eq 'HCU Index:[[:space:]]*\[[^]]+\]'; then
-            echo "::error::HCU devices already have active processes; choose an idle runner."
-            exit 1
-          fi
+          bash .github/scripts/check_hcu_idle.sh /opt/hyhal/bin/hy-smi 1
 
       - name: Run selected model smoke cases
         shell: bash
@@ -93,59 +86,82 @@ jobs:
             echo "::error::AREAL_CI_MODELS_ROOT_V2 must point to a shared model directory"
             exit 2
           fi
+          set +u
+          if [[ -f /opt/dtk/env.sh ]]; then
+            source /opt/dtk/env.sh
+          fi
+          if [[ -f "${AREAL_CI_VENV}/bin/activate" ]]; then
+            source "${AREAL_CI_VENV}/bin/activate"
+          fi
+          set -u
           mkdir -p ci-artifacts ci-runtime ci-cache
-          cleanup() {
-            chmod -R a+rX ci-artifacts 2>/dev/null || true
+
+          smoke_pid=
+          stop_smoke() {
+            local status="$1"
+            trap '' INT TERM
+            if [[ -n "${smoke_pid}" ]]; then
+              if kill -TERM "${smoke_pid}"; then
+                wait "${smoke_pid}" || : # The cancelled process exits nonzero.
+              fi
+            fi
+            exit "${status}"
           }
-          trap cleanup EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
+          trap 'stop_smoke 130' INT
+          trap 'stop_smoke 143' TERM
 
           failed=0
           while IFS=$'\t' read -r case_name case_config model_relative_path case_gpus; do
-          if ! model_path="$(realpath -e -- "${models_root}/${model_relative_path}")" ||
-             [[ "${model_path}" != "${models_root}/"* || ! -r "${model_path}/config.json" ]]; then
-            echo "::error::${case_name}: ${model_relative_path} must resolve to a readable model directory under AREAL_CI_MODELS_ROOT_V2"
-            failed=1
-            continue
-          fi
-          mkdir -p "ci-artifacts/${case_name}" "ci-runtime/${case_name}" "ci-cache/${case_name}"
-          echo "Running ${case_name} using ${case_config}"
-          if (
-            export VENV="${AREAL_CI_VENV}"
-            export SGLANG_HOME="${AREAL_CI_SGLANG_ROOT}/python"
-            export MODEL_PATH="${model_path}"
-            export CI_MODEL_CASE="${case_name}"
-            export CI_MODEL_GPUS="${case_gpus}"
-            export CI_EXAMPLE_CONFIG="${case_config}"
-            export AREAL_RUNS_ROOT="${GITHUB_WORKSPACE}/ci-artifacts/${case_name}/runs"
-            export AREAL_RUNTIME_ROOT="${GITHUB_WORKSPACE}/ci-runtime/${case_name}"
-            export AREAL_CACHE_ROOT="${GITHUB_WORKSPACE}/ci-cache/${case_name}"
-            export CI_SUCCESS_MARKER="${GITHUB_WORKSPACE}/ci-artifacts/${case_name}/smoke-success"
-            export PYTHONDONTWRITEBYTECODE=1
-            if [[ -x "${VENV}/bin/python" ]]; then
-              source "${VENV}/bin/activate"
-            elif ! command -v python3 >/dev/null 2>&1 && [[ -f /opt/dtk/env.sh ]]; then
-              source /opt/dtk/env.sh
+            if ! model_path="$(realpath -e -- "${models_root}/${model_relative_path}")" ||
+               [[ "${model_path}" != "${models_root}/"* || ! -r "${model_path}/config.json" ]]; then
+              echo "::error::${case_name}: ${model_relative_path} must resolve to a readable model directory under AREAL_CI_MODELS_ROOT_V2"
+              failed=1
+              continue
             fi
-            export PYTHONPATH="${PWD}:${SGLANG_HOME}:/opt/hyhal/share/smi:${PYTHONPATH:-}"
-            # Detach stdin from the plan file so the smoke run and its children
-            # cannot consume the cases the loop above still has to read.
-            exec python3 .github/scripts/run_model_smoke.py < /dev/null
-          ); then
-            if ! test -s "ci-artifacts/${case_name}/smoke-success"; then
-              echo "::error::${case_name}: success marker is missing"
+            mkdir -p "ci-artifacts/${case_name}" "ci-runtime/${case_name}" "ci-cache/${case_name}"
+            echo "Running ${case_name} using ${case_config}"
+            (
+              export VENV="${AREAL_CI_VENV}"
+              export SGLANG_HOME="${AREAL_CI_SGLANG_ROOT}/python"
+              export MODEL_PATH="${model_path}"
+              export CI_MODEL_CASE="${case_name}"
+              export CI_MODEL_GPUS="${case_gpus}"
+              export CI_EXAMPLE_CONFIG="${case_config}"
+              export AREAL_RUNS_ROOT="${GITHUB_WORKSPACE}/ci-artifacts/${case_name}/runs"
+              export AREAL_RUNTIME_ROOT="${GITHUB_WORKSPACE}/ci-runtime/${case_name}"
+              export AREAL_CACHE_ROOT="${GITHUB_WORKSPACE}/ci-cache/${case_name}"
+              export CI_SUCCESS_MARKER="${GITHUB_WORKSPACE}/ci-artifacts/${case_name}/smoke-success"
+              export PYTHONDONTWRITEBYTECODE=1
+              export PYTHONPATH="${PWD}:${SGLANG_HOME}:/opt/hyhal/share/smi:${PYTHONPATH:-}"
+              # Use a separate process group. A duration of zero keeps the job's
+              # normal deadline and forwards cancellation to the group.
+              exec timeout --kill-after=5s 0 "${CI_PYTHON}" .github/scripts/run_model_smoke.py < /dev/null
+            ) &
+            smoke_pid=$!
+            # Bash can run signal traps immediately while blocked in wait.
+            if wait "${smoke_pid}"; then
+              if ! test -s "ci-artifacts/${case_name}/smoke-success"; then
+                echo "::error::${case_name}: success marker is missing"
+                failed=1
+              fi
+            else
+              echo "::error::${case_name}: smoke test failed"
               failed=1
             fi
-          else
-            echo "::error::${case_name}: smoke test failed"
-            failed=1
-          fi
+            smoke_pid=
+            if ! bash .github/scripts/check_hcu_idle.sh /opt/hyhal/bin/hy-smi 10; then
+              failed=1
+              break
+            fi
           done < ci-model-plan.tsv
+          if ! chmod -R a+rX ci-artifacts ci-runtime; then
+            echo '::warning::Could not make all smoke logs readable for upload.'
+          fi
           exit "${failed}"
 
       - name: Upload model smoke logs
-        if: always()
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
