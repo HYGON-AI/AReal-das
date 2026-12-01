@@ -1,0 +1,14 @@
+# Merge this fragment into the 8-HCU ARC runner's existing job Pod template.
+metadata:
+  labels:
+    areal-ci.hygon-ai.github.io/job: smoke
+spec:
+  activeDeadlineSeconds: 8100
+  volumes:
+    - name: areal-smoke-output
+      emptyDir: {}
+  containers:
+    - name: '$job'
+      volumeMounts:
+        - name: areal-smoke-output
+          mountPath: /tmp/ci

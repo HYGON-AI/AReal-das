@@ -12,8 +12,8 @@ the AReaL submodule.
 The HCU workflows trigger on the `labeled` activity type of `pull_request_target`. A job
 runs only when the `run-ci` label is added to a non-draft pull request; maintainers can
 also start a workflow manually with `workflow_dispatch`. Because `pull_request_target`
-uses the workflow definition from the default branch, changes to these workflow files are
-exercised by dispatching the workflow on the branch or after merging.
+uses the workflow definition from the default branch, changes to these workflow files
+are exercised by dispatching the workflow on the branch or after merging.
 
 The repository ruleset file lists the source, CPU unit and model smoke checks as
 required. Apply the ruleset in GitHub to enforce it on the default branch. Add a line
@@ -58,11 +58,11 @@ the HCU runtime. The runner must expose `/dev/kfd`, `/dev/dri`, and `/dev/mkfd`.
 
 Create the following GitHub Actions repository variables before enabling the workflows:
 
-| Variable                  | Required value                                                                         |
-| ------------------------- | -------------------------------------------------------------------------------------- |
-| `HCU_IMAGE`               | HCU runtime image used for every HCU job container.                                    |
-| `HCU_CI_PYTHON`           | Optional Python executable for source checks and CPU tests; defaults to `python3`.     |
-| `AREAL_CI_MODELS_ROOT_V2` | Shared root containing model directories, with `qwen3/Qwen3-4B` for the default case.  |
+| Variable                  | Required value                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------- |
+| `HCU_IMAGE`               | HCU runtime image used for every HCU job container.                                   |
+| `HCU_CI_PYTHON`           | Optional Python executable for source checks and CPU tests; defaults to `python3`.    |
+| `AREAL_CI_MODELS_ROOT_V2` | Shared root containing model directories, with `qwen3/Qwen3-4B` for the default case. |
 
 Hardware jobs require the HCU device files `/dev/kfd`, `/dev/dri`, and `/dev/mkfd`. The
 image must already provide the HCU-specific binary stack, including HCU PyTorch, SGLang,
@@ -75,10 +75,10 @@ repository variables and workflow files.
 Runs the selected model smoke cases on an eligible eight-HCU `hygon-bw1100-8card`
 Kubernetes runner inside the HCU image. The default case runs two-step Qwen3-4B GRPO
 (Megatron actor + SGLang rollout). It uses `pull_request_target` so fork pull requests
-can use the target repository's CI variables, and checks out the pull request merge ref
-(`refs/pull/<number>/merge`). When the merge commit is unavailable (for example on a
-conflicted pull request) it falls back to the pull request head commit. Checking out
-fork code in this trusted context requires `allow-unsafe-pr-checkout: true` in
+can use the target repository's CI variables, and checks out the merge commit SHA from
+the event that triggered the job. When that SHA is unavailable (for example on a
+conflicted pull request), it uses the head commit SHA from the same event. Checking out
+fork code in this context requires `allow-unsafe-pr-checkout: true` in
 `actions/checkout@v6`.
 
 Configure the image and model directory as repository variables. Each case records a
@@ -91,9 +91,9 @@ eligible runner.
 | `HCU_IMAGE`               | HCU runtime image used by the job container                                          |
 | `AREAL_CI_MODELS_ROOT_V2` | Shared root containing model directories, with `qwen3/Qwen3-4B` for the default case |
 
-The shared Python smoke runner (`.github/scripts/run_model_smoke.py`) activates
-`/opt/areal-venv` (the job's `AREAL_CI_VENV`) when present and otherwise uses the
-`python3` provided by the image. SGLang is expected in the image or that virtualenv.
+The workflow resolves the Python interpreter with `.github/scripts/resolve_python.sh`.
+It loads `/opt/dtk/env.sh` and activates `/opt/areal-venv` when present for the training
+step. SGLang is expected in the image or that virtualenv.
 
 The checked-out source is available in the job workspace and the runner provides the
 shared model directory; the smoke run only reads the model. It uses `/dev/kfd`,
@@ -109,12 +109,50 @@ the training, rollout and evaluation roles to be scheduled on a 32-CPU runner. B
 Qwen3-4B is a dense model, the workflow disables SGLang's optional AITER MoE backend. It
 generates a small deterministic math dataset in the job workspace, so the smoke test
 does not depend on Hugging Face network access or a node-local dataset cache. Logs and
-runtime files are retained for 14 days when GitHub's artifact service is reachable; an
-artifact service outage does not replace the training result. Service shutdown timeouts
-are surfaced as warnings; inspect the retained logs and runner state when they occur.
-The runner checks device utilization, memory and device processes before launch; this
-check does not reserve the devices against other jobs. Use a dedicated or externally
-scheduled runner to avoid competing allocations.
+runtime files are retained on GitHub for 14 days when its artifact service is reachable.
+The model case plan, logs, runtime files, Ray session and case caches live under a
+run-specific directory in the job container's `/tmp/ci`. After the upload step, the
+workflow removes the directory and checks that it is gone. Cancelled runs skip upload.
+If the final workflow step cannot execute during cancellation, stopping the Pod discards
+its local files. The job Pod template mounts a Pod-scoped `emptyDir` at `/tmp/ci`.
+
+### Container teardown
+
+The Bash step forwards INT and TERM to the training process group and force-stops
+surviving processes in that group after five seconds. The Actions runner's Kubernetes
+`cleanup_job` hook deletes the job Pod on routine job completion and cancellation. See
+the
+[GitHub Kubernetes runner setup](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets#using-docker-in-docker-or-kubernetes-mode-for-containers).
+
+Deploy the fallback in the dedicated 8-HCU runner namespace to cover interruption of the
+runner itself:
+
+1. Merge `.github/runner/job-pod-template.yaml` into the existing job Pod template used
+   by `ACTIONS_RUNNER_CONTAINER_HOOK_TEMPLATE`. Keep the existing HCU devices, model
+   mounts and workspace configuration. The fragment opts in the job Pods and limits
+   their lifetime to 135 minutes, allowing for initialization and the 120-minute job.
+1. Install the namespaced reaper with `kubectl -n <namespace> apply -k .github/runner`.
+   Keep its service account outside the workflow job. Use the cluster's approved mirror
+   for the Python image if the cluster cannot pull from Docker Hub.
+
+Every minute the reaper deletes opted-in job Pods whose runner Pod has exited or is
+gone, plus Pods that have exceeded the configured deadline. It allows two minutes for
+Pod creation and skips healthy runner/Pod pairs. Deletion uses Kubernetes preconditions
+to protect replacement Pods and keeps their configured termination grace period.
+
+To verify the deployment, dispatch one smoke run to completion and cancel a second after
+training starts. For each run, use the runner Pod name in the GitHub job log to find and
+record the associated job Pod before the run ends, then confirm its deletion:
+
+```bash
+kubectl -n <namespace> get pods -l runner-pod=<runner-pod-name>
+kubectl -n <namespace> wait --for=delete pod/<job-pod-name> --timeout=3m
+```
+
+On the assigned idle node, compare `/opt/hyhal/bin/hy-smi --showpids` and
+`/opt/hyhal/bin/hy-smi --showmeminfo vram` with the pre-run readings. The workflow also
+logs VRAM before training and after completed cases, and fails if an active process
+remains after the shutdown grace period.
 
 ### Scope of the current smoke checks
 
@@ -125,9 +163,10 @@ commit when the merge commit is unavailable), repository administrators must tre
 workflow as trusted-runner execution of contributor code. The workflow opts in with
 `allow-unsafe-pr-checkout: true` as required by `actions/checkout@v6`. Note that GitHub
 associates `pull_request_target` check runs with the base-branch commit; if the ruleset
-requires the model smoke context on the pull request head, confirm the reported checks or
-add a companion workflow that reports against `github.event.pull_request.head.sha`. These
-workflows are not public online-service tests and do not publish a container image.
+requires the model smoke context on the pull request head, confirm the reported checks
+or add a companion workflow that reports against `github.event.pull_request.head.sha`.
+These workflows are not public online-service tests and do not publish a container
+image.
 
 ## Organization quality gate
 
