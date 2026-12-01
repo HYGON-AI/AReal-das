@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service-account.yaml
+  - role.yaml
+  - role-binding.yaml
+  - cleanup.yaml
+configMapGenerator:
+  - name: areal-hcu-smoke-reaper
+    files:
+      - reap_smoke_pods.py

@@ -146,7 +146,8 @@ def main():
         config = yaml.safe_load(Path(os.environ["CI_EXAMPLE_CONFIG"]).read_text())
         check_model_and_devices(model_dir, case_name, gpus)
         # Ray appends a session directory and socket name to this path.
-        with tempfile.TemporaryDirectory(prefix="ray-ci-", dir="/tmp") as ray_temp_dir:
+        ray_root = os.environ.get("HCU_SMOKE_WORK_ROOT", "/tmp")
+        with tempfile.TemporaryDirectory(prefix="r-", dir=ray_root) as ray_temp_dir:
             prepare_config(
                 config, model_dir, scratch, cache, train_log, gpus, ray_temp_dir
             )

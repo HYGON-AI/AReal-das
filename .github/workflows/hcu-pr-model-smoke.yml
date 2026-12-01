@@ -30,6 +30,7 @@ jobs:
       AREAL_CI_MODELS_ROOT_V2: ${{ vars.AREAL_CI_MODELS_ROOT_V2 }}
       AREAL_CI_VENV: /opt/areal-venv
       AREAL_CI_SGLANG_ROOT: /opt/sglang
+      HCU_SMOKE_WORK_ROOT: /tmp/ci/${{ github.run_id }}-${{ github.run_attempt }}
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUTF8: "1"
 
@@ -52,7 +53,10 @@ jobs:
         shell: bash
         env:
           CI_PR_BODY: ${{ github.event.pull_request.body }}
-        run: '"${CI_PYTHON}" .github/scripts/plan_model_cases.py --output ci-model-plan.tsv'
+        run: |
+          mkdir -p -- "${HCU_SMOKE_WORK_ROOT%/*}"
+          mkdir -m 0755 -- "${HCU_SMOKE_WORK_ROOT}"
+          "${CI_PYTHON}" .github/scripts/plan_model_cases.py --output "${HCU_SMOKE_WORK_ROOT}/plan.tsv"
 
       - name: Verify HCU configuration
         shell: bash
@@ -94,7 +98,7 @@ jobs:
             source "${AREAL_CI_VENV}/bin/activate"
           fi
           set -u
-          mkdir -p ci-artifacts ci-runtime ci-cache
+          mkdir -p "${HCU_SMOKE_WORK_ROOT}"/{artifacts,runtime,cache}
 
           smoke_pid=
           launching_smoke=false
@@ -143,7 +147,7 @@ jobs:
               failed=1
               continue
             fi
-            mkdir -p "ci-artifacts/${case_name}" "ci-runtime/${case_name}" "ci-cache/${case_name}"
+            mkdir -p "${HCU_SMOKE_WORK_ROOT}"/{artifacts,runtime,cache}/"${case_name}"
             echo "Running ${case_name} using ${case_config}"
             launching_smoke=true
             (
@@ -153,10 +157,10 @@ jobs:
               export CI_MODEL_CASE="${case_name}"
               export CI_MODEL_GPUS="${case_gpus}"
               export CI_EXAMPLE_CONFIG="${case_config}"
-              export AREAL_RUNS_ROOT="${GITHUB_WORKSPACE}/ci-artifacts/${case_name}/runs"
-              export AREAL_RUNTIME_ROOT="${GITHUB_WORKSPACE}/ci-runtime/${case_name}"
-              export AREAL_CACHE_ROOT="${GITHUB_WORKSPACE}/ci-cache/${case_name}"
-              export CI_SUCCESS_MARKER="${GITHUB_WORKSPACE}/ci-artifacts/${case_name}/smoke-success"
+              export AREAL_RUNS_ROOT="${HCU_SMOKE_WORK_ROOT}/artifacts/${case_name}/runs"
+              export AREAL_RUNTIME_ROOT="${HCU_SMOKE_WORK_ROOT}/runtime/${case_name}"
+              export AREAL_CACHE_ROOT="${HCU_SMOKE_WORK_ROOT}/cache/${case_name}"
+              export CI_SUCCESS_MARKER="${HCU_SMOKE_WORK_ROOT}/artifacts/${case_name}/smoke-success"
               export PYTHONDONTWRITEBYTECODE=1
               export PYTHONPATH="${PWD}:${SGLANG_HOME}:/opt/hyhal/share/smi:${PYTHONPATH:-}"
               # A zero duration creates a process group without a case timeout.
@@ -169,7 +173,7 @@ jobs:
             fi
             # Bash can run signal traps immediately while blocked in wait.
             if wait "${smoke_pid}"; then
-              if ! test -s "ci-artifacts/${case_name}/smoke-success"; then
+              if ! test -s "${HCU_SMOKE_WORK_ROOT}/artifacts/${case_name}/smoke-success"; then
                 echo "::error::${case_name}: success marker is missing"
                 failed=1
               fi
@@ -182,8 +186,9 @@ jobs:
               failed=1
               break
             fi
-          done < ci-model-plan.tsv
-          if ! chmod -R a+rX ci-artifacts ci-runtime; then
+            timeout --kill-after=1s 5s /opt/hyhal/bin/hy-smi --showmeminfo vram
+          done < "${HCU_SMOKE_WORK_ROOT}/plan.tsv"
+          if ! chmod -R a+rX "${HCU_SMOKE_WORK_ROOT}"/{artifacts,runtime}; then
             echo '::warning::Could not make all smoke logs readable for upload.'
           fi
           exit "${failed}"
@@ -196,7 +201,17 @@ jobs:
         with:
           name: hcu-model-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ci-artifacts/
-            ci-runtime/
+            ${{ env.HCU_SMOKE_WORK_ROOT }}/artifacts/
+            ${{ env.HCU_SMOKE_WORK_ROOT }}/runtime/
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Remove local smoke outputs
+        if: ${{ always() }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          # Derive the deletion target from the run, including on cancellation.
+          work_root="/tmp/ci/${{ github.run_id }}-${{ github.run_attempt }}"
+          timeout --kill-after=2s 20s rm -rf -- "${work_root}"
+          test ! -e "${work_root}" && test ! -L "${work_root}"

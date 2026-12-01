@@ -109,33 +109,50 @@ the training, rollout and evaluation roles to be scheduled on a 32-CPU runner. B
 Qwen3-4B is a dense model, the workflow disables SGLang's optional AITER MoE backend. It
 generates a small deterministic math dataset in the job workspace, so the smoke test
 does not depend on Hugging Face network access or a node-local dataset cache. Logs and
-runtime files are retained for 14 days when GitHub's artifact service is reachable; an
-artifact service outage does not replace the training result. Log upload is skipped when
-a run is cancelled so the runner can proceed to container teardown. The workflow checks
-HCU processes before training and after each case. It fails when the process query is
-unusable or an HCU remains occupied after the shutdown grace period. Use a dedicated or
-externally scheduled runner to avoid competing allocations.
+runtime files are retained on GitHub for 14 days when its artifact service is reachable.
+The model case plan, logs, runtime files, Ray session and case caches live under a
+run-specific directory in the job container's `/tmp/ci`. After the upload step, the
+workflow removes the directory and checks that it is gone. Cancelled runs skip upload.
+If the final workflow step cannot execute during cancellation, stopping the Pod discards
+its local files. The job Pod template mounts a Pod-scoped `emptyDir` at `/tmp/ci`.
 
 ### Container teardown
 
-The workflow runs training in the Kubernetes job container. Its Bash step forwards INT
-and TERM to the training process group and force-stops surviving processes in that group
-after five seconds. Removal of the job Pod is handled by the runner's `cleanup_job`
-container hook, outside the job Pod. The hook must be enabled on the ephemeral
-Kubernetes runner and allowed to list and delete its job Pods. See the
+The Bash step forwards INT and TERM to the training process group and force-stops
+surviving processes in that group after five seconds. The Actions runner's Kubernetes
+`cleanup_job` hook deletes the job Pod on routine job completion and cancellation. See
+the
 [GitHub Kubernetes runner setup](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets#using-docker-in-docker-or-kubernetes-mode-for-containers).
 
-Set `spec.activeDeadlineSeconds` on the job Pod template as a fallback if the runner
-disappears before invoking its hook. Allow time for image startup in addition to the
-120-minute workflow timeout. The deadline stops the containers. Runner-side or cluster
-garbage collection still has to remove the Pod object.
+Deploy the fallback in the dedicated 8-HCU runner namespace to cover interruption of the
+runner itself:
 
-To verify this on a new runner, dispatch one smoke run to completion and cancel a second
-after training starts. Find the runner Pod name in the GitHub job log and confirm that
-`kubectl -n <namespace> get pods -l runner-pod=<runner-pod-name>` returns no Pods after
-each run. On the assigned idle node, check `hy-smi --showpids` and
-`hy-smi --showmeminfo vram` against the pre-run readings. A successful training log
-alone does not establish that the job Pod was removed.
+1. Merge `.github/runner/job-pod-template.yaml` into the existing job Pod template used
+   by `ACTIONS_RUNNER_CONTAINER_HOOK_TEMPLATE`. Keep the existing HCU devices, model
+   mounts and workspace configuration. The fragment opts in the job Pods and limits
+   their lifetime to 135 minutes, allowing for initialization and the 120-minute job.
+1. Install the namespaced reaper with `kubectl -n <namespace> apply -k .github/runner`.
+   Keep its service account outside the workflow job. Use the cluster's approved mirror
+   for the Python image if the cluster cannot pull from Docker Hub.
+
+Every minute the reaper deletes opted-in job Pods whose runner Pod has exited or is
+gone, plus Pods that have exceeded the configured deadline. It allows two minutes for
+Pod creation and skips healthy runner/Pod pairs. Deletion uses Kubernetes preconditions
+to protect replacement Pods and keeps their configured termination grace period.
+
+To verify the deployment, dispatch one smoke run to completion and cancel a second after
+training starts. For each run, use the runner Pod name in the GitHub job log to find and
+record the associated job Pod before the run ends, then confirm its deletion:
+
+```bash
+kubectl -n <namespace> get pods -l runner-pod=<runner-pod-name>
+kubectl -n <namespace> wait --for=delete pod/<job-pod-name> --timeout=3m
+```
+
+On the assigned idle node, compare `/opt/hyhal/bin/hy-smi --showpids` and
+`/opt/hyhal/bin/hy-smi --showmeminfo vram` with the pre-run readings. The workflow also
+logs VRAM before training and after completed cases, and fails if an active process
+remains after the shutdown grace period.
 
 ### Scope of the current smoke checks
 
