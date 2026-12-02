@@ -37,7 +37,8 @@ def reap(request, pods_path, now):
 
         status = pod.get("status", {})
         expired = (
-            status.get("phase") == "Failed" and status.get("reason") == "DeadlineExceeded"
+            status.get("phase") == "Failed"
+            and status.get("reason") == "DeadlineExceeded"
         )
         owner = request("GET", f"{pods_path}/{quote(runner, safe='')}")
         if owner is not None and not expired:
