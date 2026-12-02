@@ -67,7 +67,7 @@ def test_planner_outputs_runnable_default_from_event(tmp_path):
 
 
 @pytest.mark.parametrize("first_fails", [False, True])
-def test_workflow_runs_all_cases_when_container_reads_stdin(tmp_path, first_fails):
+def test_workflow_runs_all_cases_when_smoke_script_reads_stdin(tmp_path, first_fails):
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/hcu-pr-model-smoke.yml").read_text()
     )
@@ -79,24 +79,17 @@ def test_workflow_runs_all_cases_when_container_reads_stdin(tmp_path, first_fail
     )
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    docker = bin_dir / "docker"
-    docker.write_text("""#!/bin/bash
-[[ "$1" == stop ]] && exit 0
+    python3 = bin_dir / "python3"
+    python3.write_text("""#!/bin/bash
+[[ "$#" == 1 && "$1" == ".github/scripts/run_model_smoke.py" ]] || exit 2
+case_name="${CI_MODEL_CASE:?}"
 cat > /dev/null
-for arg in "$@"; do
-  case "$arg" in
-    hcu-smoke-*-first) case_name=first ;;
-    hcu-smoke-*-second) case_name=second ;;
-  esac
-done
-printf "%s\n" "$@" | grep ":/model:ro$" >> model-mounts
-[[ "$*" == *"exec python3 .github/scripts/run_model_smoke.py"* ]] || exit 2
-echo "$case_name" >> docker-calls
-if [[ "$case_name" == first && "$FIRST_FAILS" == 1 ]]; then exit 1; fi
-mkdir -p "ci-artifacts/$case_name"
-echo ok > "ci-artifacts/$case_name/smoke-success"
+echo "${case_name}" >> python-calls
+printf "%s\n" "${MODEL_PATH}" >> model-paths
+if [[ "${case_name}" == first && "${FIRST_FAILS}" == 1 ]]; then exit 1; fi
+printf "ok\n" > "${CI_SUCCESS_MARKER}"
 """)
-    docker.chmod(0o755)
+    python3.chmod(0o755)
     for model in ("model-a", "model-b"):
         (tmp_path / model).mkdir()
         (tmp_path / model / "config.json").write_text("{}")
@@ -111,7 +104,6 @@ echo ok > "ci-artifacts/$case_name/smoke-success"
         GITHUB_RUN_ID="1",
         GITHUB_RUN_ATTEMPT="1",
         GITHUB_WORKSPACE=str(tmp_path),
-        AREAL_CI_IMAGE="test",
         AREAL_CI_VENV="/venv",
         AREAL_CI_SGLANG_ROOT="/sglang",
     )
@@ -122,8 +114,8 @@ echo ok > "ci-artifacts/$case_name/smoke-success"
         capture_output=True,
         text=True,
     )
-    assert (tmp_path / "docker-calls").read_text().splitlines() == ["first", "second"]
-    assert (tmp_path / "model-mounts").read_text().splitlines() == [
-        f"{tmp_path / model}:/model:ro" for model in ("model-a", "model-b")
+    assert (tmp_path / "python-calls").read_text().splitlines() == ["first", "second"]
+    assert (tmp_path / "model-paths").read_text().splitlines() == [
+        str(tmp_path / model) for model in ("model-a", "model-b")
     ]
     assert result.returncode == int(first_fails), result.stderr

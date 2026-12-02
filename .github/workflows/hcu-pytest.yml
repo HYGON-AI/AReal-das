@@ -3,7 +3,7 @@
 name: HCU Pytest
 
 on:
-  pull_request:
+  pull_request_target:
     types: [labeled]
 permissions:
   contents: read
@@ -15,18 +15,17 @@ concurrency:
 jobs:
   unit:
     name: Public CPU unit tests
-    # CPU-only Kubernetes runner; the job container must not see HCU devices.
-    runs-on: hygon-cpu
+    runs-on: hygon-build
     if: ${{ github.event.label.name == 'run-ci' && !github.event.pull_request.draft }}
     timeout-minutes: 45
     container:
-      image: ${{ vars.HCU_BASE_IMAGE_V2 }}
+      image: ${{ vars.HCU_IMAGE }}
     defaults:
       run:
         shell: bash
     env:
-      CI_PYTHON: ${{ vars.HCU_CI_PYTHON || 'python' }}
-      HCU_CI_PYTHON: ${{ vars.HCU_CI_PYTHON || 'python' }}
+      CI_PYTHON: ${{ vars.HCU_CI_PYTHON || 'python3' }}
+      HCU_CI_PYTHON: ${{ vars.HCU_CI_PYTHON || 'python3' }}
       PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/3rdparty/AReaL:${{ github.workspace }}/3rdparty/Megatron-LM-das:${{ github.workspace }}/3rdparty/Megatron-LM-das/3rdparty/Megatron-LM:${{ github.workspace }}/3rdparty/Megatron-bridge-das:${{ github.workspace }}/3rdparty/Megatron-bridge-das/hcu_megatron_bridge/src:${{ github.workspace }}/3rdparty/Megatron-bridge-das/3rdparty/Megatron-Bridge/src:/opt/sglang/python:/usr/local/
       LD_LIBRARY_PATH: /opt/dtk/.hyhal/rocm_smi/lib:/opt/dtk/.hyhal/hydm/lib:/opt/dtk/.hyhal/lib:/usr/local/lib:/usr/local/lib64:/opt/dtk/dcc/gcvm/lib:/opt/dtk/hip/lib:/opt/dtk/llvm/lib:/opt/dtk/lib:/opt/dtk/lib64:/opt/hyhal/lib:/opt/hyhal/lib64:/opt/dtk/dushmem/lib:/opt/dtk/opencl/lib:/opt/ucx/lib:/opt/mpi/lib:/opt/hwloc/lib
       HF_HUB_OFFLINE: "1"
@@ -43,6 +42,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           submodules: recursive
+
+      - name: Resolve Python interpreter
+        run: bash .github/scripts/resolve_python.sh
 
       - name: Verify this job has no HCU devices
         run: |

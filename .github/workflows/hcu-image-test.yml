@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       base_image:
-        description: "Existing HCU runtime image (overrides repository variable HCU_BASE_IMAGE_V2)"
+        description: "Existing HCU runtime image (overrides repository variable HCU_IMAGE)"
         required: false
         type: string
-  pull_request:
+  pull_request_target:
     types: [labeled]
 permissions:
   contents: read
@@ -23,12 +23,10 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
           (github.event.label.name == 'run-ci' && !github.event.pull_request.draft) }}
-    # Kubernetes runner with HCU device access; the job runs directly in the
-    # selected image, so no nested docker invocation is needed.
     runs-on: hygon-bw1100-1card
     timeout-minutes: 45
     container:
-      image: ${{ inputs.base_image || vars.HCU_BASE_IMAGE_V2 }}
+      image: ${{ inputs.base_image || vars.HCU_IMAGE }}
     defaults:
       run:
         shell: bash
@@ -47,25 +45,30 @@ jobs:
           test -e /dev/dri
           test -e /dev/mkfd
           test -x /opt/hyhal/bin/hy-smi
-          timeout 15 /opt/hyhal/bin/hy-smi
+          /opt/hyhal/bin/hy-smi
 
       - name: Test imports and HCU visibility in image
+        env:
+          UMASK: "000"
+          PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -e
           source /opt/dtk/env.sh
+          source /opt/areal-venv/bin/activate
           export PYTHONPATH="/opt/hyhal/share/smi${PYTHONPATH:+:${PYTHONPATH}}"
           prepared_pythonpath="$(python -m hcu_areal.launch --pythonpath)"
           export PYTHONPATH="${prepared_pythonpath}"
           exec python .github/scripts/check_image.py
 
       - name: Test AReaL source and HCU launchers in image
+        env:
+          PYTHONPYCACHEPREFIX: /tmp/hcu-ci-pycache
         run: |
           set -e
           source /opt/dtk/env.sh
+          source /opt/areal-venv/bin/activate
           prepared_pythonpath="$(python -m hcu_areal.launch --pythonpath)"
           export PYTHONPATH="${prepared_pythonpath}"
           python -m compileall -q 3rdparty/AReaL/areal hcu_areal examples tests &&
           find examples tests .github/scripts -type f -name "*.sh" -print0 | xargs -0 -r -n1 bash -n &&
           python -c "import hcu_areal.engine.megatron_engine"
-        env:
-          PYTHONPYCACHEPREFIX: /tmp/hcu-ci-pycache
